@@ -3,7 +3,7 @@ import type { ProjectTemplates, TemplateFn } from "../types.js";
 const agent: TemplateFn = (slug, opts) => {
   const fm: Record<string, unknown> = {
     name: slug,
-    model: opts?.model ?? "claude-sonnet-4-6",
+    model: opts?.model ?? "claude-sonnet-5-6",
     description:
       opts?.description ??
       `${titleCase(slug)} — pair-programmer harness sub-agent. Used by team-driven stages (taxonomy TODO). Output is TODO.`,
