@@ -6,7 +6,7 @@ const agent: TemplateFn = (slug, opts) => {
     description:
       opts?.description ??
       `${titleCase(slug)} — Garland-crew head; TODO one-line creative scope.`,
-    model: opts?.model ?? "claude-sonnet-4-6",
+    model: opts?.model ?? "claude-sonnet-5-6",
     color: opts?.color ?? "#7c3aed",
     tools: normalizeTools(opts?.tools) ?? [
       "Read",
