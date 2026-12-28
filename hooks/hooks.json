@@ -34,7 +34,7 @@
         ]
       },
       {
-        "matcher": "mcp__hydra__.*",
+        "matcher": "^(mcp__hydra__.*|mcp__hydra_gateway__hydra__.*|mcp__plugin_[A-Za-z0-9_-]+_hydra_gateway__hydra__.*)$",
         "hooks": [
           {
             "type": "command",
@@ -45,7 +45,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "mcp__pp_harness__finalize_run|mcp__eights__evolution_commit",
+        "matcher": "^(mcp__(hydra_gateway__|plugin_[A-Za-z0-9_-]+_hydra_gateway__)?(pp_harness__finalize_run|eights__evolution_commit))$",
         "hooks": [
           {
             "type": "command",
