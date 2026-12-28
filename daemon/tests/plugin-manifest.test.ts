@@ -208,13 +208,22 @@ describe("plugin manifest", () => {
  * Only a real executable counts: `claude.exe` on Windows, `claude` elsewhere.
  * Script shims need a shell to run, so they are never resolved.
  */
-function findClaude(searchPath = process.env["PATH"] ?? ""): string | undefined {
-  const name = process.platform === "win32" ? "claude.exe" : "claude";
+function findClaude(
+  searchPath = process.env["PATH"] ?? "",
+  platform: NodeJS.Platform = process.platform,
+  exists: (file: string) => boolean = existsSync,
+): string | undefined {
+  const win32 = platform === "win32";
+  const paths = win32 ? path.win32 : path.posix;
+  // On Windows `\bin` and `C:bin` depend on the current drive or directory, so
+  // only drive-letter and UNC entries count.
+  const qualified = (dir: string) =>
+    win32 ? /^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+\\[^\\/]+)/.test(dir) : paths.isAbsolute(dir);
   return searchPath
-    .split(path.delimiter)
-    .filter((dir) => path.isAbsolute(dir))
-    .map((dir) => path.join(dir, name))
-    .find((candidate) => existsSync(candidate));
+    .split(paths.delimiter)
+    .filter(qualified)
+    .map((dir) => paths.join(dir, win32 ? "claude.exe" : "claude"))
+    .find((candidate) => exists(candidate));
 }
 
 /** The executable runs directly, with each argument passed separately. */
@@ -223,6 +232,27 @@ function spawnPlan(exe: string, args: string[]) {
 }
 
 describe("claude spawn plan", () => {
+  // `exists` says yes to everything, so only the PATH entry filter can reject.
+  const anyFile = () => true;
+
+  it.each([
+    ["root-relative", "\\bin"],
+    ["root-relative with a forward slash", "/bin"],
+    ["drive-relative", "C:bin"],
+    ["plain relative", "bin"],
+    ["dot-relative", ".\\bin"],
+    ["empty", ""],
+  ])("ignores a %s PATH entry on win32", (_form, entry) => {
+    expect(findClaude(entry, "win32", anyFile)).toBeUndefined();
+  });
+
+  it.each([
+    ["drive-letter", "C:\\tools", "C:\\tools\\claude.exe"],
+    ["UNC", "\\\\server\\share", "\\\\server\\share\\claude.exe"],
+  ])("accepts a %s PATH entry on win32", (_form, entry, expected) => {
+    expect(findClaude(`\\bin;${entry}`, "win32", anyFile)).toBe(expected);
+  });
+
   it("never names cmd.exe or any shell, and always uses shell:false", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "smith claude "));
     try {
@@ -252,7 +282,7 @@ describe("claude plugin validate", () => {
     () => {
       const { file, args, shell } = spawnPlan(claude!, ["plugin", "validate", path.resolve(ROOT)]);
       const res = spawnSync(file, args, { encoding: "utf8", shell, timeout: 60_000 });
-      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(res.status, `${res.error ?? ""}\n${res.stdout}\n${res.stderr}`).toBe(0);
     },
     90_000,
   );
