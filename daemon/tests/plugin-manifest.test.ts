@@ -125,7 +125,12 @@ const MUTATIONS: [name: string, kind: string, overrides: () => Overrides][] = [
     edited(PLUGIN_HOOKS, (j) => (j.hooks.PostToolUse[0].matcher = 42))],
   ["object matcher", "hook-malformed", () =>
     edited(PLUGIN_HOOKS, (j) => (j.hooks.PostToolUse[0].matcher = { tool: "Write" }))],
-  ["object matcher in a mirror", "hook-malformed", () =>
+  // A group with no expected tools takes a different path, which used to throw.
+  ["numeric matcher on an unlisted hook", "hook-malformed", () =>
+    edited(PLUGIN_HOOKS, (j) => (j.hooks.Stop[0].matcher = 42))],
+  ["object matcher on an unlisted hook", "hook-malformed", () =>
+    edited(PLUGIN_HOOKS, (j) => (j.hooks.Stop[0].matcher = { tool: "Write" }))],
+  ["object matcher in a mirror","hook-malformed", () =>
     edited(SETTINGS, (j) => (j.hooks.Stop[0].matcher = {}))],
   ["null matcher", "hook-malformed", () => edited(ROOT_HOOKS, (j) => (j.hooks.Stop[0].matcher = null))],
   ["event that is not an array", "hook-malformed", () => edited(PLUGIN_HOOKS, (j) => (j.hooks.Stop = 1))],
