@@ -1,11 +1,30 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 // @ts-expect-error -- ANTI-PATTERN-OK: plain .mjs script has no type declarations
 import { validatePluginManifest } from "../../scripts/validate-plugin-manifest.mjs";
+
+// Lets one test make a chosen fs call fail; every other call goes to the real fs.
+const fsFailure = vi.hoisted(() => ({ fn: "", suffix: "" }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const failing = (name: "readFileSync" | "readdirSync" | "statSync") =>
+    (...args: any[]) => {
+      if (fsFailure.fn === name && String(args[0]).replaceAll("\\", "/").endsWith(fsFailure.suffix)) {
+        throw new Error(`EACCES: simulated ${name}`);
+      }
+      return (actual[name] as (...a: any[]) => any)(...args);
+    };
+  return {
+    ...actual,
+    readFileSync: failing("readFileSync"),
+    readdirSync: failing("readdirSync"),
+    statSync: failing("statSync"),
+  };
+});
 
 type Overrides = Record<string, string | null>;
 interface Finding {
@@ -101,6 +120,20 @@ const MUTATIONS: [name: string, kind: string, overrides: () => Overrides][] = [
   ["MCP matcher with no expected tools", "matcher-unknown", () =>
     edited(PLUGIN_HOOKS, (j) => (j.hooks.Stop[0].matcher = "mcp__eights__x"))],
   ["MCP hook removed", "matcher-missing-hook", () => edited(PLUGIN_HOOKS, (j) => delete j.hooks.PostToolUse)],
+  // malformed hook files must be findings, not throws
+  ["numeric matcher", "hook-malformed", () =>
+    edited(PLUGIN_HOOKS, (j) => (j.hooks.PostToolUse[0].matcher = 42))],
+  ["object matcher", "hook-malformed", () =>
+    edited(PLUGIN_HOOKS, (j) => (j.hooks.PostToolUse[0].matcher = { tool: "Write" }))],
+  ["object matcher in a mirror", "hook-malformed", () =>
+    edited(SETTINGS, (j) => (j.hooks.Stop[0].matcher = {}))],
+  ["null matcher", "hook-malformed", () => edited(ROOT_HOOKS, (j) => (j.hooks.Stop[0].matcher = null))],
+  ["event that is not an array", "hook-malformed", () => edited(PLUGIN_HOOKS, (j) => (j.hooks.Stop = 1))],
+  ["group without a hooks array", "hook-malformed", () =>
+    edited(PLUGIN_HOOKS, (j) => delete j.hooks.Stop[0].hooks)],
+  ["agent without a tools line", "agent-no-tools", () => ({
+    [AGENT]: "---\nname: smith-inspector\nmodel: sonnet\n---\n",
+  })],
   // (e) agent tools
   ["gateway-only agent tool", "agent-tool-unpaired", () =>
     replaced(AGENT, "tools: Read,", "tools: Read, mcp__hydra_gateway__eights__policy_evaluate,")],
@@ -129,6 +162,19 @@ describe("plugin manifest", () => {
     expect(run(overrides()).map((f) => f.kind)).toContain(kind);
   });
 
+  it.each([
+    ["readFileSync", PLUGIN_HOOKS],
+    ["readdirSync", ".claude/agents"],
+    ["statSync", ".claude/skills"],
+  ])("reports a %s failure on %s as a read-error finding", (fn, rel) => {
+    Object.assign(fsFailure, { fn, suffix: rel });
+    try {
+      expect(run()).toContainEqual({ kind: "read-error", file: rel, message: `EACCES: simulated ${fn}` });
+    } finally {
+      fsFailure.fn = "";
+    }
+  });
+
   it("accepts a gateway agent tool that has its plugin-form twin", () => {
     const tools =
       "tools: Read, mcp__hydra_gateway__eights__policy_evaluate, mcp__plugin_hydra_hydra_gateway__eights__policy_evaluate,";
@@ -153,13 +199,65 @@ describe("plugin manifest", () => {
   });
 });
 
+/** A real executable anywhere on PATH wins over a .cmd shim. */
 function findOnPath(command: string): string | undefined {
+  const dirs = (process.env["PATH"] ?? "").split(path.delimiter).filter((d) => path.isAbsolute(d));
   const names = process.platform === "win32" ? [`${command}.exe`, `${command}.cmd`] : [command];
-  return (process.env["PATH"] ?? "")
-    .split(path.delimiter)
-    .flatMap((dir) => names.map((name) => path.join(dir, name)))
-    .find((candidate) => existsSync(candidate));
+  return names.flatMap((name) => dirs.map((dir) => path.join(dir, name))).find((c) => existsSync(c));
 }
+
+interface Spawn {
+  file: string;
+  args: string[];
+  cwd?: string;
+}
+
+/** How to spawn `exe` with `args` without ever building a shell command string. */
+function spawnPlan(exe: string, args: string[]): Spawn {
+  if (!/\.cmd$/i.test(exe)) return { file: exe, args };
+  // cmd.exe re-parses its command line, so refuse anything it could expand or split on.
+  const unsafe = [exe, ...args].find((a) => /[%^&|<>"]/.test(a));
+  if (unsafe !== undefined) throw new Error(`refusing to pass to cmd.exe: ${unsafe}`);
+  // The shim runs by relative name from its own dir: with /s, a quoted shim path
+  // followed by a quoted argument would lose the wrong quotes.
+  return { file: "cmd.exe", args: ["/d", "/s", "/c", `.\\${path.basename(exe)}`, ...args], cwd: path.dirname(exe) };
+}
+
+function spawnPlanned({ file, args, cwd }: Spawn) {
+  return spawnSync(file, args, { cwd, encoding: "utf8", shell: false, timeout: 60_000 });
+}
+
+describe("spawning a .cmd shim", () => {
+  const shim = path.join(tmpdir(), "bin", "claude.cmd");
+
+  it.each(["%", "^", "&", "|", "<", ">", "\""])("rejects a path containing %s", (char) => {
+    expect(() => spawnPlan(shim, ["plugin", "validate", `C:\\repo${char}TEMP`])).toThrow("refusing");
+  });
+
+  it("rejects a shim path containing %", () => {
+    expect(() => spawnPlan(path.join(tmpdir(), "%TEMP%", "claude.cmd"), ["plugin"])).toThrow("refusing");
+  });
+
+  it("passes a safe path as its own argument", () => {
+    const repo = path.join(tmpdir(), "my repo");
+    expect(spawnPlan(shim, ["plugin", "validate", repo])).toEqual({
+      file: "cmd.exe",
+      args: ["/d", "/s", "/c", ".\\claude.cmd", "plugin", "validate", repo],
+      cwd: path.dirname(shim),
+    });
+  });
+
+  it.runIf(process.platform === "win32")("runs a real shim with spaces in both paths", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "smith shim "));
+    try {
+      writeFileSync(path.join(dir, "claude.cmd"), "@echo off\r\necho [%~1][%~2][%~3]\r\n");
+      const res = spawnPlanned(spawnPlan(path.join(dir, "claude.cmd"), ["plugin", "validate", "C:\\a b\\repo"]));
+      expect(res.stdout.trim()).toBe("[plugin][validate][C:\\a b\\repo]");
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  });
+});
 
 const claude = findOnPath("claude");
 
@@ -167,14 +265,7 @@ describe("claude plugin validate", () => {
   it.skipIf(!claude)(
     "exits 0 on the repo root (skipped when `claude` is not on PATH)",
     () => {
-      // A .cmd shim needs a shell, so quote for it.
-      const shell = claude!.endsWith(".cmd");
-      const quote = (s: string) => (shell ? `"${s}"` : s);
-      const res = spawnSync(quote(claude!), ["plugin", "validate", quote(ROOT)], {
-        encoding: "utf8",
-        shell,
-        timeout: 60_000,
-      });
+      const res = spawnPlanned(spawnPlan(claude!, ["plugin", "validate", path.resolve(ROOT)]));
       expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
     },
     90_000,

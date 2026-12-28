@@ -47,8 +47,16 @@ const NEGATIVE_TOOLS = [
 export function validatePluginManifest(repoRoot, overrides = {}) {
   const findings = [];
   const add = (kind, file, message) => findings.push({ kind, file, message });
-  const repo = virtualRepo(repoRoot, overrides);
+  try {
+    runChecks(virtualRepo(repoRoot, overrides, add), add);
+  } catch (err) {
+    // Last resort: an unforeseen shape is reported, never thrown.
+    add("validator-error", String(repoRoot), String(err?.message ?? err));
+  }
+  return findings;
+}
 
+function runChecks(repo, add) {
   const readJson = (file) => {
     const text = repo.read(file);
     if (text === null) return add("missing", file, "file not found");
@@ -79,7 +87,6 @@ export function validatePluginManifest(repoRoot, overrides = {}) {
   }
   checkAgentTools(repo, add);
   checkParity(plugin, mirrors, add);
-  return findings;
 }
 
 // (a) every declared path exists
@@ -141,13 +148,24 @@ function checkCoverage(declared, repo, add) {
 function hookEntries(file, json, add) {
   const entries = [];
   for (const [event, groups] of Object.entries(isObject(json.hooks) ? json.hooks : {})) {
+    if (!Array.isArray(groups)) add("hook-malformed", file, `${event}: expected an array of matcher groups`);
     for (const group of Array.isArray(groups) ? groups : []) {
-      for (const hook of Array.isArray(group?.hooks) ? group.hooks : []) {
+      if (!Array.isArray(group?.hooks)) {
+        add("hook-malformed", file, `${event}: group without a hooks array`);
+        continue;
+      }
+      // An absent matcher is allowed. null marks a bad one: the command is still checked.
+      let matcher = group.matcher === undefined ? "" : group.matcher;
+      if (typeof matcher !== "string") {
+        add("hook-malformed", file, `${event}: matcher is not a string: ${JSON.stringify(matcher)}`);
+        matcher = null;
+      }
+      for (const hook of group.hooks) {
         if (typeof hook?.command !== "string") {
-          add("hook-shape", file, `${event}: hook without a command string`);
+          add("hook-malformed", file, `${event}: hook without a command string`);
           continue;
         }
-        entries.push({ event, matcher: group.matcher ?? "", hook });
+        entries.push({ event, matcher, hook });
       }
     }
   }
@@ -188,6 +206,10 @@ function checkMatchers(file, entries, add) {
     const script = /([^/\\"'\s]+\.ps1)/.exec(hook.command)?.[1];
     const key = `${event} ${script}`;
     const targets = MCP_HOOK_TARGETS[key];
+    if (matcher === null) {
+      seen.add(key); // already reported as hook-malformed
+      continue;
+    }
     if (!targets) {
       if (matcher.includes("mcp__")) add("matcher-unknown", file, `${key}: no expected tools listed for ${matcher}`);
       continue;
@@ -225,10 +247,9 @@ function checkMatchers(file, entries, add) {
   }
 }
 
-// (e) a gateway-form agent tool has its plugin-form twin
+// (e) every agent lists its tools, and a gateway-form one has its plugin-form twin
 function checkAgentTools(repo, add) {
   const dir = ".claude/agents";
-  let total = 0;
   for (const name of repo.list(dir).filter((n) => n.endsWith(".md"))) {
     const file = `${dir}/${name}`;
     const tools = frontmatterTools(repo.read(file) ?? "");
@@ -236,7 +257,7 @@ function checkAgentTools(repo, add) {
       add("agent-frontmatter", file, "no frontmatter block");
       continue;
     }
-    total += tools.length;
+    if (tools.length === 0) add("agent-no-tools", file, "no tools listed in frontmatter");
     for (const tool of tools) {
       const tail = /^mcp__hydra_gateway(__.*)?$/.exec(tool);
       if (!tail) continue;
@@ -244,7 +265,6 @@ function checkAgentTools(repo, add) {
       if (!tools.some((t) => twin.test(t))) add("agent-tool-unpaired", file, `${tool} has no plugin-form twin`);
     }
   }
-  if (total === 0) add("empty-scan", dir, "no agent tools entries parsed");
 }
 
 // Handles "tools: a, b", "tools: [a, b]" and a "- a" block list.
@@ -279,32 +299,46 @@ function checkParity(plugin, mirrors, add) {
 }
 
 // Disk plus overrides. Path lookups are case-sensitive on every platform.
-function virtualRepo(repoRoot, overrides) {
+function virtualRepo(repoRoot, overrides, add) {
   const abs = (rel) => path.join(repoRoot, rel);
+  const reported = new Set();
+  // A filesystem failure becomes one finding per path, and `fallback` is used.
+  const guard = (rel, fallback, fn) => {
+    try {
+      return fn();
+    } catch (err) {
+      if (!reported.has(rel)) add("read-error", rel, err.message);
+      reported.add(rel);
+      return fallback;
+    }
+  };
+  const isDir = (rel) => guard(rel, false, () => statSync(abs(rel)).isDirectory());
+  const readNames = (rel) => guard(rel, [], () => readdirSync(abs(rel)));
   const removed = (rel) =>
     Object.entries(overrides).some(([k, v]) => v === null && (rel === k || rel.startsWith(`${k}/`)));
   const added = Object.keys(overrides).filter((k) => overrides[k] !== null);
 
   const onDisk = (rel) => {
-    let dir = repoRoot;
+    let dir = ".";
     for (const part of rel.split("/").filter((p) => p && p !== ".")) {
-      if (!existsSync(dir) || !statSync(dir).isDirectory() || !readdirSync(dir).includes(part)) return false;
-      dir = path.join(dir, part);
+      if (!existsSync(abs(dir)) || !isDir(dir) || !readNames(dir).includes(part)) return false;
+      dir = path.posix.join(dir, part);
     }
-    return existsSync(dir);
+    return existsSync(abs(dir));
   };
   const exists = (rel) =>
     !removed(rel) && (added.some((k) => k === rel || k.startsWith(`${rel}/`)) || onDisk(rel));
   const isFile = (rel) =>
-    exists(rel) && (added.includes(rel) || (onDisk(rel) && statSync(abs(rel)).isFile()));
+    exists(rel) && (added.includes(rel) || (onDisk(rel) && guard(rel, false, () => statSync(abs(rel)).isFile())));
 
   return {
     exists,
     isFile,
-    read: (rel) => (isFile(rel) ? (overrides[rel] ?? readFileSync(abs(rel), "utf8")) : null),
+    read: (rel) =>
+      isFile(rel) ? (overrides[rel] ?? guard(rel, null, () => readFileSync(abs(rel), "utf8"))) : null,
     list: (rel) => {
       if (!exists(rel)) return [];
-      const names = new Set(onDisk(rel) && statSync(abs(rel)).isDirectory() ? readdirSync(abs(rel)) : []);
+      const names = new Set(onDisk(rel) && isDir(rel) ? readNames(rel) : []);
       for (const key of added) {
         if (key.startsWith(`${rel}/`)) names.add(key.slice(rel.length + 1).split("/")[0]);
       }
