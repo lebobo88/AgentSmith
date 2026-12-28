@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // Static validation of the AgentSmith plugin surface. No dependencies.
 //
 //   node scripts/validate-plugin-manifest.mjs [repoRoot]   # exit 1 on findings

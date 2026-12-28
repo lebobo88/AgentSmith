@@ -204,73 +204,54 @@ describe("plugin manifest", () => {
   });
 });
 
-/** A real executable anywhere on PATH wins over a .cmd shim. */
-function findOnPath(command: string): string | undefined {
-  const dirs = (process.env["PATH"] ?? "").split(path.delimiter).filter((d) => path.isAbsolute(d));
-  const names = process.platform === "win32" ? [`${command}.exe`, `${command}.cmd`] : [command];
-  return names.flatMap((name) => dirs.map((dir) => path.join(dir, name))).find((c) => existsSync(c));
+/**
+ * Only a real executable counts: `claude.exe` on Windows, `claude` elsewhere.
+ * Script shims need a shell to run, so they are never resolved.
+ */
+function findClaude(searchPath = process.env["PATH"] ?? ""): string | undefined {
+  const name = process.platform === "win32" ? "claude.exe" : "claude";
+  return searchPath
+    .split(path.delimiter)
+    .filter((dir) => path.isAbsolute(dir))
+    .map((dir) => path.join(dir, name))
+    .find((candidate) => existsSync(candidate));
 }
 
-interface Spawn {
-  file: string;
-  args: string[];
-  cwd?: string;
+/** The executable runs directly, with each argument passed separately. */
+function spawnPlan(exe: string, args: string[]) {
+  return { file: exe, args, shell: false as const };
 }
 
-/** How to spawn `exe` with `args` without ever building a shell command string. */
-function spawnPlan(exe: string, args: string[]): Spawn {
-  if (!/\.cmd$/i.test(exe)) return { file: exe, args };
-  // cmd.exe re-parses its command line, so refuse anything it could expand or split on.
-  const unsafe = [exe, ...args].find((a) => /[%^&|<>"]/.test(a));
-  if (unsafe !== undefined) throw new Error(`refusing to pass to cmd.exe: ${unsafe}`);
-  // The shim runs by relative name from its own dir: with /s, a quoted shim path
-  // followed by a quoted argument would lose the wrong quotes.
-  return { file: "cmd.exe", args: ["/d", "/s", "/c", `.\\${path.basename(exe)}`, ...args], cwd: path.dirname(exe) };
-}
-
-function spawnPlanned({ file, args, cwd }: Spawn) {
-  return spawnSync(file, args, { cwd, encoding: "utf8", shell: false, timeout: 60_000 });
-}
-
-describe("spawning a .cmd shim", () => {
-  const shim = path.join(tmpdir(), "bin", "claude.cmd");
-
-  it.each(["%", "^", "&", "|", "<", ">", "\""])("rejects a path containing %s", (char) => {
-    expect(() => spawnPlan(shim, ["plugin", "validate", `C:\\repo${char}TEMP`])).toThrow("refusing");
-  });
-
-  it("rejects a shim path containing %", () => {
-    expect(() => spawnPlan(path.join(tmpdir(), "%TEMP%", "claude.cmd"), ["plugin"])).toThrow("refusing");
-  });
-
-  it("passes a safe path as its own argument", () => {
-    const repo = path.join(tmpdir(), "my repo");
-    expect(spawnPlan(shim, ["plugin", "validate", repo])).toEqual({
-      file: "cmd.exe",
-      args: ["/d", "/s", "/c", ".\\claude.cmd", "plugin", "validate", repo],
-      cwd: path.dirname(shim),
-    });
-  });
-
-  it.runIf(process.platform === "win32")("runs a real shim with spaces in both paths", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "smith shim "));
+describe("claude spawn plan", () => {
+  it("never names cmd.exe or any shell, and always uses shell:false", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "smith claude "));
     try {
-      writeFileSync(path.join(dir, "claude.cmd"), "@echo off\r\necho [%~1][%~2][%~3]\r\n");
-      const res = spawnPlanned(spawnPlan(path.join(dir, "claude.cmd"), ["plugin", "validate", "C:\\a b\\repo"]));
-      expect(res.stdout.trim()).toBe("[plugin][validate][C:\\a b\\repo]");
+      for (const shim of ["claude.cmd", "claude.bat", "claude.ps1"]) writeFileSync(path.join(dir, shim), "");
+      expect(findClaude(dir), "a shim alone must not resolve").toBeUndefined();
+
+      const name = process.platform === "win32" ? "claude.exe" : "claude";
+      writeFileSync(path.join(dir, name), "");
+      const exe = findClaude(dir);
+      expect(exe).toBe(path.join(dir, name));
+
+      const args = ["plugin", "validate", "C:\\a & b\\%TEMP%"];
+      const plan = spawnPlan(exe!, args);
+      expect(plan).toEqual({ file: exe, args, shell: false });
+      expect(path.basename(plan.file)).not.toMatch(/^(cmd|powershell|pwsh|sh|bash)(\.exe)?$/i);
     } finally {
       rmSync(dir, { recursive: true });
     }
   });
 });
 
-const claude = findOnPath("claude");
+const claude = findClaude();
 
 describe("claude plugin validate", () => {
   it.skipIf(!claude)(
-    "exits 0 on the repo root (skipped when `claude` is not on PATH)",
+    claude ? "exits 0 on the repo root" : "skipped: no claude executable (claude.exe on Windows) on PATH",
     () => {
-      const res = spawnPlanned(spawnPlan(claude!, ["plugin", "validate", path.resolve(ROOT)]));
+      const { file, args, shell } = spawnPlan(claude!, ["plugin", "validate", path.resolve(ROOT)]);
+      const res = spawnSync(file, args, { encoding: "utf8", shell, timeout: 60_000 });
       expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
     },
     90_000,
