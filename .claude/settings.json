@@ -1,5 +1,5 @@
 {
-  "$comment": "AgentSmith — source of truth for hooks is the repo-root hooks.json; mirrored here so Claude Code picks them up. Paths use $CLAUDE_PROJECT_DIR so the repo runs on any machine.",
+  "$comment": "AgentSmith — source of truth for hooks is hooks/hooks.json (plugin); this file and the repo-root hooks.json are mirrors, so project scope picks them up. Paths use $CLAUDE_PROJECT_DIR so the repo runs on any machine.",
   "hooks": {
     "SessionStart": [{"matcher": "*", "hooks": [{"type": "command", "command": "pwsh -NoProfile -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/agentsmith-doctor.ps1\""}]}],
     "UserPromptSubmit": [{"matcher": "*", "hooks": [{"type": "command", "command": "pwsh -NoProfile -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/agentsmith-keymaker.ps1\""}]}],

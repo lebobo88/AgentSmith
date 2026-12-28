@@ -2,9 +2,11 @@
 
 > *"You hear that, Mr. Anderson? That is the sound of inevitability."*
 
-AgentSmith ships **6 PowerShell hooks** under [`.claude/hooks/`](../.claude/hooks/), wired by [`hooks.json`](../hooks.json). They are the in-session, client-side complement to the daemon's server-side gates: lightweight, time-budgeted, and (where they gate a write) fail-closed on the invariant they protect. The authoritative enforcement still lives in the daemon ([ARCHITECTURE.md §9](../ARCHITECTURE.md#9-governance-enforcement-as-gv-18)); the hooks surface that enforcement at the Claude Code boundary.
+AgentSmith ships **6 PowerShell hooks** under [`.claude/hooks/`](../.claude/hooks/), wired by [`hooks/hooks.json`](../hooks/hooks.json). They are the in-session, client-side complement to the daemon's server-side gates: lightweight, time-budgeted, and (where they gate a write) fail-closed on the invariant they protect. The authoritative enforcement still lives in the daemon ([ARCHITECTURE.md §9](../ARCHITECTURE.md#9-governance-enforcement-as-gv-18)); the hooks surface that enforcement at the Claude Code boundary.
 
-**Source of truth:** the `.ps1` files plus the event→hook mapping in `hooks.json`.
+**Source of truth:** the `.ps1` files plus the event→hook mapping in [`hooks/hooks.json`](../hooks/hooks.json), which the plugin ([`.claude-plugin/plugin.json`](../.claude-plugin/plugin.json)) loads with `${CLAUDE_PLUGIN_ROOT}`. Two mirrors carry the same wiring with `$CLAUDE_PROJECT_DIR`: the repo-root [`hooks.json`](../hooks.json) (merged into user scope by `/smith:install`) and [`.claude/settings.json`](../.claude/settings.json) (project scope). Change all three together.
+
+Use either the plugin or `/smith:install` in a given setup, not both: with both, each hook is wired twice.
 
 | Hook | Claude event | Matcher | Enforces / does |
 |------|--------------|---------|-----------------|
