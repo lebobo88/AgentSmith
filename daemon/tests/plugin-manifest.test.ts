@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -204,26 +204,23 @@ describe("plugin manifest", () => {
   });
 });
 
+type Stat = (file: string) => { isFile(): boolean };
+
 /**
- * Only a real executable counts: `claude.exe` on Windows, `claude` elsewhere.
- * Script shims need a shell to run, so they are never resolved.
+ * The claude executable named by CLAUDE_BIN, if it is an absolute path to a
+ * regular file. On Windows only drive-letter paths count, which rules out UNC,
+ * device, root-relative and drive-relative forms.
  */
-function findClaude(
-  searchPath = process.env["PATH"] ?? "",
-  platform: NodeJS.Platform = process.platform,
-  exists: (file: string) => boolean = existsSync,
-): string | undefined {
-  const win32 = platform === "win32";
-  const paths = win32 ? path.win32 : path.posix;
-  // On Windows `\bin` and `C:bin` depend on the current drive or directory, so
-  // only drive-letter and UNC entries count.
-  const qualified = (dir: string) =>
-    win32 ? /^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+\\[^\\/]+)/.test(dir) : paths.isAbsolute(dir);
-  return searchPath
-    .split(paths.delimiter)
-    .filter(qualified)
-    .map((dir) => paths.join(dir, win32 ? "claude.exe" : "claude"))
-    .find((candidate) => exists(candidate));
+function resolveClaudeBin(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, stat: Stat): string | undefined {
+  const file = env["CLAUDE_BIN"];
+  if (!file || file.startsWith("\\\\")) return undefined;
+  const absolute = platform === "win32" ? /^[A-Za-z]:[\\/]/.test(file) : path.posix.isAbsolute(file);
+  if (!absolute) return undefined;
+  try {
+    return stat(file).isFile() ? file : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The executable runs directly, with each argument passed separately. */
@@ -231,54 +228,70 @@ function spawnPlan(exe: string, args: string[]) {
   return { file: exe, args, shell: false as const };
 }
 
-describe("claude spawn plan", () => {
-  // `exists` says yes to everything, so only the PATH entry filter can reject.
-  const anyFile = () => true;
+describe("CLAUDE_BIN resolver", () => {
+  // Says every path is a regular file, so only the path check can reject.
+  const anyFile: Stat = () => ({ isFile: () => true });
 
-  it.each([
-    ["root-relative", "\\bin"],
-    ["root-relative with a forward slash", "/bin"],
-    ["drive-relative", "C:bin"],
-    ["plain relative", "bin"],
-    ["dot-relative", ".\\bin"],
-    ["empty", ""],
-  ])("ignores a %s PATH entry on win32", (_form, entry) => {
-    expect(findClaude(entry, "win32", anyFile)).toBeUndefined();
+  it.each(["win32", "linux"] as const)("resolves nothing on %s when CLAUDE_BIN is unset or empty", (platform) => {
+    expect(resolveClaudeBin({}, platform, anyFile)).toBeUndefined();
+    expect(resolveClaudeBin({ CLAUDE_BIN: "" }, platform, anyFile)).toBeUndefined();
   });
 
   it.each([
-    ["drive-letter", "C:\\tools", "C:\\tools\\claude.exe"],
-    ["UNC", "\\\\server\\share", "\\\\server\\share\\claude.exe"],
-  ])("accepts a %s PATH entry on win32", (_form, entry, expected) => {
-    expect(findClaude(`\\bin;${entry}`, "win32", anyFile)).toBe(expected);
+    ["relative", "bin\\claude.exe"],
+    ["dot-relative", ".\\claude.exe"],
+    ["root-relative", "\\bin\\claude.exe"],
+    ["root-relative with a forward slash", "/bin/claude.exe"],
+    ["drive-relative", "C:bin\\claude.exe"],
+    ["UNC", "\\\\server\\share\\claude.exe"],
+    ["forward-slash UNC", "//server/share/claude.exe"],
+    ["\\\\?\\ device", "\\\\?\\C:\\bin\\claude.exe"],
+    ["drive-relative \\\\?\\ device", "\\\\?\\C:bin\\claude.exe"],
+    ["\\\\.\\ device", "\\\\.\\C:\\bin\\claude.exe"],
+  ])("rejects a %s path on win32", (_form, file) => {
+    expect(resolveClaudeBin({ CLAUDE_BIN: file }, "win32", anyFile)).toBeUndefined();
   });
 
-  it("never names cmd.exe or any shell, and always uses shell:false", () => {
+  it.each(["claude", "./claude", "bin/claude", "\\\\server\\share\\claude", "C:\\bin\\claude.exe"])(
+    "rejects %s elsewhere",
+    (file) => {
+      expect(resolveClaudeBin({ CLAUDE_BIN: file }, "linux", anyFile)).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ["win32", "C:\\tools\\claude.exe"],
+    ["win32", "d:/tools/claude.exe"],
+    ["linux", "/usr/local/bin/claude"],
+  ] as const)("resolves an absolute file on %s: %s", (platform, file) => {
+    expect(resolveClaudeBin({ CLAUDE_BIN: file }, platform, anyFile)).toBe(file);
+  });
+
+  it("resolves an existing file but not a directory or a missing path", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "smith claude "));
     try {
-      for (const shim of ["claude.cmd", "claude.bat", "claude.ps1"]) writeFileSync(path.join(dir, shim), "");
-      expect(findClaude(dir), "a shim alone must not resolve").toBeUndefined();
-
-      const name = process.platform === "win32" ? "claude.exe" : "claude";
-      writeFileSync(path.join(dir, name), "");
-      const exe = findClaude(dir);
-      expect(exe).toBe(path.join(dir, name));
-
-      const args = ["plugin", "validate", "C:\\a & b\\%TEMP%"];
-      const plan = spawnPlan(exe!, args);
-      expect(plan).toEqual({ file: exe, args, shell: false });
-      expect(path.basename(plan.file)).not.toMatch(/^(cmd|powershell|pwsh|sh|bash)(\.exe)?$/i);
+      const exe = path.join(dir, "claude.exe");
+      writeFileSync(exe, "");
+      const resolve = (file: string) => resolveClaudeBin({ CLAUDE_BIN: file }, process.platform, statSync);
+      expect(resolve(exe)).toBe(exe);
+      expect(resolve(dir)).toBeUndefined();
+      expect(resolve(path.join(dir, "nobody.exe"))).toBeUndefined();
     } finally {
       rmSync(dir, { recursive: true });
     }
   });
+
+  it("passes each argument separately, without a shell", () => {
+    const args = ["plugin", "validate", "C:\\a & b\\%TEMP%"];
+    expect(spawnPlan("/usr/bin/claude", args)).toEqual({ file: "/usr/bin/claude", args, shell: false });
+  });
 });
 
-const claude = findClaude();
+const claude = resolveClaudeBin(process.env, process.platform, statSync);
 
 describe("claude plugin validate", () => {
   it.skipIf(!claude)(
-    claude ? "exits 0 on the repo root" : "skipped: no claude executable (claude.exe on Windows) on PATH",
+    claude ? "exits 0 on the repo root" : "skipped: CLAUDE_BIN is not the absolute path of an existing file",
     () => {
       const { file, args, shell } = spawnPlan(claude!, ["plugin", "validate", path.resolve(ROOT)]);
       const res = spawnSync(file, args, { encoding: "utf8", shell, timeout: 60_000 });
