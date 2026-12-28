@@ -1,13 +1,14 @@
 {
+  "$comment": "Mirror of hooks/hooks.json (the source of truth for hook wiring) using $CLAUDE_PROJECT_DIR. Read by scripts/install-user-scope.ps1. Change hooks/hooks.json first, then this file and .claude/settings.json.",
   "hooks": {
     "SessionStart": [{"matcher": "*", "hooks": [{"type": "command", "command": "pwsh -NoProfile -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/agentsmith-doctor.ps1\""}]}],
     "UserPromptSubmit": [{"matcher": "*", "hooks": [{"type": "command", "command": "pwsh -NoProfile -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/agentsmith-keymaker.ps1\""}]}],
     "PreToolUse": [
       {"matcher": "Write|Edit", "hooks": [{"type": "command", "command": "pwsh -NoProfile -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/agentsmith-inspect.ps1\""}]},
-      {"matcher": "mcp__hydra__.*", "hooks": [{"type": "command", "command": "pwsh -NoProfile -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/agentsmith-venom-cross-check.ps1\""}]}
+      {"matcher": "^(mcp__hydra__.*|mcp__hydra_gateway__hydra__.*|mcp__plugin_[A-Za-z0-9_-]+_hydra_gateway__hydra__.*)$", "hooks": [{"type": "command", "command": "pwsh -NoProfile -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/agentsmith-venom-cross-check.ps1\""}]}
     ],
     "PostToolUse": [
-      {"matcher": "mcp__pp_harness__finalize_run|mcp__eights__evolution_commit", "hooks": [{"type": "command", "command": "pwsh -NoProfile -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/agentsmith-archivist.ps1\""}]}
+      {"matcher": "^(mcp__(hydra_gateway__|plugin_[A-Za-z0-9_-]+_hydra_gateway__)?(pp_harness__finalize_run|eights__evolution_commit))$", "hooks": [{"type": "command", "command": "pwsh -NoProfile -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/agentsmith-archivist.ps1\""}]}
     ],
     "Stop": [{"matcher": "*", "hooks": [{"type": "command", "command": "pwsh -NoProfile -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/agentsmith-flush.ps1\""}]}]
   }
