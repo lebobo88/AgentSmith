@@ -1,0 +1,22 @@
+{
+  "name": "agentsmith",
+  "version": "0.1.0",
+  "description": "AgentSmith meta-governance and agent-factory surface: Smith agents, /smith commands, governance skills and hooks.",
+  "author": {
+    "name": "lebobo88"
+  },
+  "agents": [
+    "./.claude/agents/keymaker-router.md",
+    "./.claude/agents/neo-generator.md",
+    "./.claude/agents/oracle-evaluator.md",
+    "./.claude/agents/sentinel-watcher.md",
+    "./.claude/agents/smith-architect.md",
+    "./.claude/agents/smith-archivist.md",
+    "./.claude/agents/smith-inspector.md",
+    "./.claude/agents/smith-quarantine.md",
+    "./.claude/agents/smith-replicator.md"
+  ],
+  "commands": "./.claude/commands/smith/",
+  "skills": "./.claude/skills/",
+  "hooks": "./hooks/hooks.json"
+}

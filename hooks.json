@@ -1,4 +1,5 @@
 {
+  "$comment": "Mirror of hooks/hooks.json (the source of truth for hook wiring) using $CLAUDE_PROJECT_DIR. Read by scripts/install-user-scope.ps1. Change hooks/hooks.json first, then this file and .claude/settings.json.",
   "hooks": {
     "SessionStart": [{"matcher": "*", "hooks": [{"type": "command", "command": "pwsh -NoProfile -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/agentsmith-doctor.ps1\""}]}],
     "UserPromptSubmit": [{"matcher": "*", "hooks": [{"type": "command", "command": "pwsh -NoProfile -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/agentsmith-keymaker.ps1\""}]}],
